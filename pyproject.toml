@@ -1,0 +1,20 @@
+[project]
+name = "fashion-mnist-denoising"
+version = "0.1.0"
+description = "Image Denoising with a Convolutional Autoencoder on Fashion-MNIST"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.5.0",
+    "torchvision>=0.20.0",
+    "numpy>=1.26.0",
+    "matplotlib>=3.8.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
