@@ -1,0 +1,155 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=23mm]{geometry}
+\usepackage{mathptmx,amsmath,booktabs,float,graphicx,caption,hyperref}
+\hypersetup{hidelinks,pdfauthor={Ahmed Madi and Mohamed Elsaadany}}
+\graphicspath{{figures/}{../outputs/}}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{3pt}
+\setlength{\parindent}{1em}
+\raggedbottom
+\begin{document}
+\begin{center}
+{\LARGE\bfseries Gaussian Denoising of Fashion-MNIST\\[3pt] with Convolutional Autoencoders\par}
+\medskip
+\begin{tabular}{cc}
+\textbf{Ahmed Madi} & \textbf{Mohamed Elsaadany}\\
+120230077 & 120230060
+\end{tabular}
+\end{center}
+\begin{abstract}
+We evaluated the effect of additive skip connections on two convolutional autoencoders with identical parameter counts. Both trained on Fashion-MNIST at a Gaussian noise standard deviation of 0.25. At this level, skip connections reduced test mean squared error from 0.00646 to 0.00562. At a standard deviation of 0.50, the same connections increased error from 0.03515 to 0.04782. A fully connected baseline achieved the lowest error at this highest noise level.
+\end{abstract}
+
+\section{Problem formulation}
+For a clean grayscale image $x\in[0,1]^{28\times28}$, the input $y$ and estimate $\hat{x}$ satisfy
+\begin{equation}
+ y=\operatorname{clip}_{[0,1]}(x+\sigma\epsilon),\qquad \epsilon_{ij}\overset{\mathrm{iid}}{\sim}\mathcal{N}(0,1),\qquad \hat{x}=f_\theta(y).
+\end{equation}
+The nominal noise variance at $\sigma=0.25$ is 0.0625. At a black pixel, clipping removes every negative perturbation. We therefore use the measured error of the clipped image (0.03822 on the test set) as the reference. For a batch of $B$ image pairs, the loss is
+
+\begin{equation}
+ \mathcal{L}(\theta)=\frac{1}{784B}\sum_{i=1}^{B}\lVert f_\theta(y_i)-x_i\rVert_2^2.
+\end{equation}
+Mean squared error (MSE) penalizes large pixel errors quadratically. The optimal prediction under this loss is the conditional mean. If the observation is consistent with several edge positions, their average can produce a blurred contour.
+
+\section{Dataset and experimental protocol}
+Fashion-MNIST provides $28\times28$ clothing images \cite{fashion}. The loader scales intensities to $[0,1]$ and splits the 60,000 training examples at random with seed 42. The official test set stays separate. Class labels play no role in the loss.
+\begin{table}[H]
+\centering
+\caption{Image splits and corruption policy. Each test level uses its own fixed draw.}
+\begin{tabular}{@{}lrl@{}}
+\toprule
+Split & Images & Noise policy \\
+\midrule
+Training & 50,000 & Fresh Gaussian noise per batch at $\sigma=0.25$ \\
+Validation & 10,000 & Fixed at $\sigma=0.25$ with seed 1001 \\
+Test & 10,000 & Fixed per level with seeds 2002 through 2006 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Fresh training noise exposes each target to different corruptions across epochs. Fixed validation inputs make checkpoint scores comparable. Within each test level, every method sees identical inputs. In ascending seed order, the levels are 0.10, 0.20, 0.25, 0.35 and 0.50.
+
+We trained each model for 15 epochs using AdamW with batches of 128, an initial learning rate of $10^{-3}$, weight decay of $10^{-4}$ and cosine annealing. We retained the checkpoint with the lowest validation MSE and used it at every test noise level \cite{repo}.
+
+\clearpage
+\section{Network architecture}
+\subsection{Fully connected baseline}
+The multilayer perceptron (MLP) flattens each image into a vector of 784 intensities. The encoder maps $784\to256\to64$ and the decoder maps $64\to256\to784$. Each hidden layer consists of a bias-free linear map, batch normalization and ReLU. A biased linear layer and sigmoid yield the output, reshaped to $1\times28\times28$.
+
+\subsection{Convolutional encoder and decoder}
+A dense layer assigns a different weight to each pixel position. A convolution shares a local filter across positions, allowing the same filter to detect a sleeve boundary on either side of an image. Two pooling operations reduce the resolution to $7\times7$. The resulting tensor contains 3,136 activations, compared with 64 in the MLP code. The models therefore differ in both connectivity and representation size.
+
+\begin{table}[H]
+\centering
+\caption{Convolutional path in execution order. Shapes omit the batch dimension and follow channels, height, width. Only Skip-Conv performs the additions.}
+\small
+\begin{tabular}{@{}llr@{}}
+\toprule
+Stage & Operation & Output shape \\
+\midrule
+Input & Clipped grayscale image & $1\times28\times28$ \\
+Encoder 1 & Block $1\to32$, save $e_1$ & $32\times28\times28$ \\
+Pool 1 & Max pool $2\times2$, stride 2 & $32\times14\times14$ \\
+Encoder 2 & Block $32\to64$, save $e_2$ & $64\times14\times14$ \\
+Pool 2 & Max pool $2\times2$, stride 2 & $64\times7\times7$ \\
+Bottleneck & Block $64\to64$ & $64\times7\times7$ \\
+Resize 2 & Nearest neighbor, scale 2, optional $+e_2$ & $64\times14\times14$ \\
+Decoder 2 & Block $64\to32$ & $32\times14\times14$ \\
+Resize 1 & Nearest neighbor, scale 2, optional $+e_1$ & $32\times28\times28$ \\
+Decoder 1 & Block $32\to32$ & $32\times28\times28$ \\
+Output & Biased $3\times3$ convolution $32\to1$, sigmoid & $1\times28\times28$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Each block uses a bias-free $3\times3$ convolution followed by batch normalization and ReLU. Unit stride and one pixel of padding preserve spatial alignment. Batch normalization supplies a learned offset. ReLU introduces a nonlinear response, and the output sigmoid constrains intensities to the image range.
+
+Max pooling increases the input area covered by a downstream filter at the cost of precise edge location. The decoder doubles each axis by nearest-neighbor interpolation before filtering. This avoids the uneven overlap that can occur with transposed convolutions.
+
+\subsection{Additive skip connections}
+Let $U$ denote twofold upsampling, $b$ the bottleneck tensor and $D_2,D_1$ the decoder blocks. We compare the two architectures using a fixed switch $a$,
+\begin{equation}
+d_2=D_2(U(b)+a e_2),\qquad d_1=D_1(U(d_2)+a e_1).
+\end{equation}
+For Conv, $a=0$. For Skip-Conv, $a=1$. Matching tensor dimensions allow addition without projection, so both models have 83,969 trainable parameters. The encoder maps retain fine spatial detail that pooling discards, but they can also transmit noise.
+
+\clearpage
+\section{Evaluation and analysis}
+\subsection{Checkpoint selection and test metrics}
+Validation MSE reached its minimum at epoch 15 for all models. Between epochs 10 and 15 it fell from 0.00663 to 0.00648 for Conv and from 0.00572 to 0.00563 for Skip-Conv. The corresponding MLP values were 0.01116 and 0.01086.
+
+We computed peak signal-to-noise ratio (PSNR) for each image as $-10\log_{10}(\max(\mathrm{MSE},10^{-10}))$ dB before averaging. Structural similarity (SSIM) used an $11\times11$ Gaussian window with standard deviation 1.5, zero padding and unit intensity range \cite{ssim}.
+
+\begin{table}[H]
+\centering
+\caption{Test results at the training noise level $\sigma=0.25$.}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Method & Parameters & MSE & PSNR (dB) & SSIM \\
+\midrule
+Noisy input & 0 & 0.03822 & 14.20 & 0.4064 \\
+MLP & 436,112 & 0.01085 & 20.40 & 0.7819 \\
+Conv & 83,969 & 0.00646 & 22.44 & 0.8618 \\
+Skip-Conv & 83,969 & \textbf{0.00562} & \textbf{22.95} & \textbf{0.8778} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+At $\sigma=0.25$, the convolutional models used 80.7\% fewer parameters than the MLP. Adding the two skip connections reduced MSE by 13.0\% relative to Conv and by 85.3\% relative to the noisy input. The corresponding PSNR gains were 0.51 and 8.75 dB.
+
+\subsection{Sensitivity to the noise level}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{noise_sweep.png}
+\caption{Test PSNR and SSIM by noise level. The dotted line marks training noise.}
+\end{figure}
+
+The PSNR difference between Skip-Conv and Conv fell from $+0.96$ dB at $\sigma=0.10$ to $+0.51$ dB at 0.25. At 0.35 the difference changed sign ($-0.48$ dB), although their SSIM values differed by only 0.0001. At 0.50 the MLP achieved 16.69 dB, compared with 14.63 dB for Conv and 13.28 dB for Skip-Conv.
+
+The noisy input also provides a useful check at low noise. At $\sigma=0.10$, the MLP improved SSIM from 0.6119 to 0.8149 while reducing PSNR from 21.63 to 20.57 dB. In this case the gain in structural similarity came at the expense of pixel accuracy.
+
+\clearpage
+\subsection{Visual assessment}
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{denoising_grid.png}
+\caption{Eight test examples at $\sigma=0.25$. Rows show targets, noisy inputs, MLP, Conv and Skip-Conv. Labels give individual PSNR. The grid uses a separate noise draw (seed 2002) from the aggregate test at this level (seed 2004).}
+\end{figure}
+
+The pullover in column three shows how the models reconstruct printed detail. The MLP reconstructs a diffuse patch (16.5 dB). Conv recovers the left vertical stroke (19.2 dB), and Skip-Conv separates it from the adjacent strokes (21.1 dB). All three reconstructions lose most of the T-shirt print. For the trousers, Conv scores slightly higher than Skip-Conv (26.0 versus 25.8 dB).
+
+\section{Limitations and conclusion}
+We used one training run per architecture and one test noise draw per level. The experiment provides no estimate of variation across seeds. The grid illustrates individual errors and cannot establish how often they occur.
+
+The two additive paths improved all three test metrics at the sampled noise levels up to 0.25. At 0.35 and 0.50, the plain convolutional model had lower MSE than Skip-Conv. The data do not establish whether the reversal arises from noise in the encoder maps or from training at a single noise level. Repeating the comparison with mixed noise levels during training would help distinguish these explanations.
+
+\begingroup\small
+\begin{thebibliography}{9}
+\bibitem{fashion} H. Xiao, K. Rasul and R. Vollgraf. \emph{Fashion-MNIST: a Novel Image Dataset for Benchmarking Machine Learning Algorithms}. arXiv:1708.07747, 2017.
+\bibitem{ssim} Z. Wang, A. C. Bovik, H. R. Sheikh and E. P. Simoncelli. \emph{Image Quality Assessment: From Error Visibility to Structural Similarity}. IEEE Transactions on Image Processing, 13(4), 600--612, 2004.
+\bibitem{repo} \href{https://github.com/Ahmed-fall/Fashion-Mnist-Conv-Denoiser}{Fashion-MNIST Conv Denoiser}. Project implementation, experiment summary and exported figures.
+\end{thebibliography}
+\endgroup
+\end{document}
